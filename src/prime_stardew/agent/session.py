@@ -219,8 +219,12 @@ def _parse_decision(text: str) -> AgentDecision:
     value = text.strip()
     if value.startswith("```"):
         lines = value.splitlines()
-        if len(lines) >= 3 and lines[-1].strip() == "```":
-            value = "\n".join(lines[1:-1])
+        closing = next(
+            (index for index, line in enumerate(lines[1:], 1) if line.strip() == "```"),
+            None,
+        )
+        if closing is not None:
+            value = "\n".join(lines[1:closing])
             if value.lstrip().startswith("json"):
                 value = value.lstrip()[4:].lstrip("\r\n")
     return AgentDecision.model_validate_json(value)
@@ -230,7 +234,9 @@ def _repair_prompt(text: str, error: Exception) -> str:
     return (
         "Repair the candidate into exactly one JSON object matching this schema: "
         '{"schema_version":1,"actions":[{"name":"string","arguments":[]}],'
-        '"goal_updates":[],"memory_notes":[],"rationale":"string"}. '
+        '"goal_updates":["plain string"],"memory_notes":["plain string"],'
+        '"rationale":"string"}. goal_updates and memory_notes MUST contain only strings, '
+        "never objects. "
         f"Validation error: {error}. Candidate: {text}"
     )
 

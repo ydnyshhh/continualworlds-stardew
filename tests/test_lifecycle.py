@@ -4,7 +4,9 @@ from pathlib import Path
 import pytest
 
 from prime_stardew.env.client import StarDojoClient
-from prime_stardew.env.errors import EnvironmentNotReady, MovementBlocked, MovementInvariantError
+from prime_stardew.env.errors import (
+    EnvironmentNotReady, MovementBlocked, MovementInvariantError, ToolUseBlocked,
+)
 from prime_stardew.env.lifecycle import EnvironmentController
 from prime_stardew.env.models import GameDate
 from prime_stardew.env.transport import ReplayTransport
@@ -28,6 +30,16 @@ def observation_at(x: int, y: int, *, location: str = "Farm") -> str:
     payload = json.loads(observation(day=6))
     payload["Player"]["Position"] = {"X": x, "Y": y}
     payload["Player"]["Location"] = location
+    return json.dumps(payload)
+
+
+def observation_with_item(
+    item: str, *, x: int = 64, y: int = 15, facing: int = 2,
+) -> str:
+    payload = json.loads(observation_at(x, y))
+    payload["Player"]["FacingDirection"] = facing
+    payload["Player"]["Inventory"] = [{"Name": item, "Quantity": 1}]
+    payload["Player"]["CurrentInventory"] = {"CurrentItem": item, "Index": 0}
     return json.dumps(payload)
 
 
@@ -163,6 +175,54 @@ def test_checked_move_rejects_false_success_postcondition() -> None:
     )
     with pytest.raises(MovementInvariantError, match="reported success"):
         EnvironmentController(StarDojoClient(replay), "PrimeStardewSmoke").move(63, 15)
+
+
+def test_checked_move_accepts_observed_map_transition() -> None:
+    replay = ReplayTransport({
+        "observe_v2%1": [
+            observation_at(79, 17, location="Farm"),
+            observation_at(0, 23, location="BusStop"),
+        ],
+        "get_tile_info%80%17": [tile(80, 17)],
+        "move%80%17": ["True"],
+    })
+
+    result = EnvironmentController(
+        StarDojoClient(replay), "PrimeStardewSmoke"
+    ).move(80, 17)
+
+    assert result.observation.player.location == "BusStop"
+    assert result.destination == (0, 23)
+
+
+def test_watering_can_guard_rejects_rock_without_using_tool() -> None:
+    replay = ReplayTransport({
+        "observe_v2%1": [observation_with_item("Watering Can")],
+        "get_tile_info%64%16": [tile(64, 16, object_at_tile="Stone")],
+    })
+    controller = EnvironmentController(StarDojoClient(replay), "PrimeStardewSmoke")
+
+    with pytest.raises(ToolUseBlocked, match="no crop"):
+        controller.use_selected_item()
+
+    assert "use" not in replay.requests
+
+
+def test_watering_can_guard_allows_unwatered_crop() -> None:
+    replay = ReplayTransport({
+        "observe_v2%1": [observation_with_item("Watering Can")],
+        "get_tile_info%64%16": [tile(
+            64, 16, terrain_at_tile="StardewValley.TerrainFeatures.HoeDirt",
+            crop_at_tile={"seed_id": "24", "isWatered": False},
+        )],
+        "use": ["Message received"],
+    })
+
+    result = EnvironmentController(
+        StarDojoClient(replay), "PrimeStardewSmoke"
+    ).use_selected_item()
+
+    assert result.command == "use"
 
 
 def test_relative_and_step_movements_use_same_guard() -> None:

@@ -83,6 +83,11 @@ objective, interfaces, pause policy, and decision budgets. The initial contract 
 decision context and a 1,500-token memory allowance. Pilot values remain subject to cost inspection
 before preregistration.
 
+The live smoke protocol invokes Prime Agent with explicit `low` reasoning and disables unrelated
+Prime extension, template, theme, context-file, and session discovery that can delay the RPC
+terminal event or alter prompts. It uses a recorded 600-second RPC timeout. Model-call attribution
+remains in the authenticated experiment event stream.
+
 Each decision records maximum and included context, memory, skills, recent events, and omitted
 items. Calls are attributed separately to acting, reflection, skill proposal, memory management,
 subagents, repair, and compute-matched replanning. Game time pauses during inference.

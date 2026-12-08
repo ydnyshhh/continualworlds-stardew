@@ -38,7 +38,7 @@ from prime_stardew.memory import MemoryKind, MemoryRecord, MemoryStore
 from prime_stardew.e1.conditions import learning_config
 from prime_stardew.e1.harness import HarnessContractError
 from prime_stardew.e1.prime_adapter import PrimeHarnessAdapter
-from prime_stardew.e1.live import run_live_days
+from prime_stardew.e1.live import LiveDayPolicy, run_live_days
 from prime_stardew.e1.activity import segment_live_competencies
 from prime_stardew.e1.learning import E1LearningLifecycle
 from prime_stardew.skills import SkillStore
@@ -262,6 +262,9 @@ def test_live_day_loop_uses_broad_objective_and_records_sleep_as_primitive(tmp_p
     callback_phases = []
     result = run_live_days(
         adapter, controller, days=1, max_decisions_per_day=2,
+        day_policy=LiveDayPolicy(
+            earliest_sleep_time=600, minimum_successful_actions=0,
+        ),
         on_day_complete=lambda _: callback_phases.append(adapter.session.runner.state.phase.value),
     )
     assert result.total_model_decisions == 1
@@ -273,6 +276,66 @@ def test_live_day_loop_uses_broad_objective_and_records_sleep_as_primitive(tmp_p
     actions = [event for event in events if event.event_type == "action_completed"]
     assert len(actions) == 1 and actions[0].payload["name"] == "sleep"
     assert actions[0].payload["privileged"] is False
+
+
+def test_live_day_rejects_early_sleep_at_full_stamina(tmp_path: Path) -> None:
+    response = json.dumps({
+        "schema_version": 1, "actions": [], "goal_updates": [],
+        "memory_notes": [], "rationale": "sleep now",
+    })
+    adapter = _prime_adapter(tmp_path, E1Condition.A_BASE, [response])
+    adapter.start(objective=PERSISTENT_OBJECTIVE, run_id=adapter.session.runner.run_id)
+    replay = ReplayTransport({
+        "observe_v2%2": [
+            _live_observation(1), _live_observation(1), _live_observation(1),
+        ],
+    })
+    controller = EnvironmentController(
+        StarDojoClient(replay), "PrimeStardewSmoke", poll_interval=0,
+    )
+
+    with pytest.raises(RuntimeError, match="eligible to end"):
+        run_live_days(adapter, controller, days=1, max_decisions_per_day=1)
+
+    assert "sleep" not in replay.requests
+    events = tuple(adapter.session.runner.events.iter_records())
+    assert any(event.event_type == "e1_day_completion_rejected" for event in events)
+    assert any(event.event_type == "e1_live_day_rejected" for event in events)
+
+
+def test_live_day_cancels_stale_action_batch_after_first_failure(tmp_path: Path) -> None:
+    response = json.dumps({
+        "schema_version": 1,
+        "actions": [
+            {"name": "move", "arguments": [63, 15]},
+            {"name": "interact", "arguments": []},
+        ],
+        "goal_updates": [], "memory_notes": [], "rationale": "move then interact",
+    })
+    adapter = _prime_adapter(tmp_path, E1Condition.A_BASE, [response])
+    adapter.start(objective=PERSISTENT_OBJECTIVE, run_id=adapter.session.runner.run_id)
+    replay = ReplayTransport({
+        "observe_v2%2": [
+            _live_observation(1), _live_observation(1), _live_observation(1),
+        ],
+        "observe_v2%1": [_live_observation(1)],
+        "get_tile_info%63%15": [json.dumps({
+            "position": [63, 15], "object_at_tile": "Stone",
+            "terrain_at_tile": "", "building_info": "", "crop_at_tile": None,
+            "debris_at_tile": "", "furniture_at_tile": "", "exit_info": "",
+            "npc_info": "", "placeable": True,
+        })],
+    })
+    controller = EnvironmentController(
+        StarDojoClient(replay), "PrimeStardewSmoke", poll_interval=0,
+    )
+
+    with pytest.raises(RuntimeError, match="eligible to end"):
+        run_live_days(adapter, controller, days=1, max_decisions_per_day=1)
+
+    assert "interact" not in replay.requests
+    events = tuple(adapter.session.runner.events.iter_records())
+    assert any(event.event_type == "e1_action_batch_cancelled" for event in events)
 
 
 def test_live_activity_segmentation_uses_events_and_observation_deltas(tmp_path: Path) -> None:

@@ -109,7 +109,7 @@ class PrimeHarnessAdapter:
         before = self.session.runner.state
         decision_number = self.session.state.decision_count + 1
         memory_query = MemoryQuery(
-            text=f"{self._objective}\n{json.dumps(state, sort_keys=True)}",
+            text=f"{self._objective}\n{json.dumps(state, sort_keys=False)}",
             token_budget=self.memory_token_budget,
             game_day=_optional_int(observation.get("game_day")),
             season=_optional_string(observation.get("season")),
@@ -117,7 +117,10 @@ class PrimeHarnessAdapter:
         decision = self.session.decide(
             ContextInputs(
                 objective=self._objective or "",
-                observation=json.dumps(state, sort_keys=True, ensure_ascii=False),
+                # Live state is deliberately ordered with player, clock, and local tiles first.
+                # Sorting here used to move bulky global metadata ahead of those fields, causing
+                # the context budget to truncate the farmer position and selected tool.
+                observation=json.dumps(state, sort_keys=False, ensure_ascii=False),
                 allowed_actions=allowed_actions,
                 skills=skills,
                 recent_events=recent_events,

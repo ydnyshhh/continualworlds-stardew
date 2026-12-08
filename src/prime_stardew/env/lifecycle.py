@@ -7,7 +7,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from .client import ActionResult, StarDojoClient
-from .errors import EnvironmentNotReady, MovementBlocked, MovementInvariantError, StarDojoError
+from .errors import (
+    EnvironmentNotReady, MovementBlocked, MovementInvariantError, StarDojoError,
+    ToolUseBlocked,
+)
 from .models import GameDate, Observation, TileInfo
 
 
@@ -81,6 +84,26 @@ class EnvironmentController:
             observation=after_observation,
         )
 
+    def use_selected_item(self) -> ActionResult:
+        """Use the selected item only when its target tile matches its semantics."""
+
+        observation = self.observe()
+        selected = observation.player.current_inventory
+        item_name = selected.current_item
+        if not item_name and selected.index is not None:
+            if 0 <= selected.index < len(observation.player.inventory):
+                item_name = observation.player.inventory[selected.index].name
+        if not item_name:
+            raise ToolUseBlocked("Refusing use with no observable selected item")
+        target = _facing_tile(observation)
+        tile = self.client.get_tile_info(*target)
+        reason = _invalid_tool_target(item_name, tile)
+        if reason:
+            raise ToolUseBlocked(
+                f"Refusing {item_name!r} use at {target}: {reason}"
+            )
+        return self.client.use()
+
     def move(self, x: int, y: int) -> MovementResult:
         """Move to an empty tile and verify the observed postcondition."""
 
@@ -130,12 +153,15 @@ class EnvironmentController:
             raise MovementInvariantError(
                 f"Movement from {source} to {destination} returned {result.payload!r}"
             )
-        if after.player.location != before.player.location:
-            raise MovementInvariantError(
-                f"Movement unexpectedly changed location from {before.player.location!r} "
-                f"to {after.player.location!r}"
-            )
         actual = _position(after)
+        if after.player.location != before.player.location:
+            # Boundary moves legitimately warp to a different map. The old-map destination
+            # cannot be compared with the new map's coordinates, but the reported success and
+            # observed location transition together form a valid postcondition.
+            return MovementResult(
+                source=source, destination=actual, tile=tile,
+                action=result, observation=after,
+            )
         if actual != destination:
             raise MovementInvariantError(
                 f"Movement reported success for {destination}, but observed {actual}"
@@ -174,3 +200,37 @@ class EnvironmentController:
 
 def _position(observation: Observation) -> tuple[int, int]:
     return observation.player.position.x, observation.player.position.y
+
+
+def _facing_tile(observation: Observation) -> tuple[int, int]:
+    x, y = _position(observation)
+    dx, dy = {0: (0, -1), 1: (1, 0), 2: (0, 1), 3: (-1, 0)}[
+        observation.player.facing_direction
+    ]
+    return x + dx, y + dy
+
+
+def _invalid_tool_target(item_name: str, tile: TileInfo) -> str | None:
+    name = item_name.casefold()
+    target = " ".join((
+        tile.object_at_tile, tile.terrain_at_tile, tile.debris_at_tile,
+    )).casefold()
+    if "watering can" in name:
+        crop = tile.crop_at_tile
+        if crop is None:
+            return "target has no crop"
+        if crop.is_watered is True:
+            return "target crop is already watered"
+    elif "axe" in name and not any(
+        token in target for token in ("tree", "stump", "log", "twig", "branch", "wood")
+    ):
+        return "target is not an axe-compatible obstacle"
+    elif "pickaxe" in name and not any(
+        token in target for token in ("stone", "rock", "boulder", "ore", "meteor")
+    ):
+        return "target is not a pickaxe-compatible obstacle"
+    elif "scythe" in name and not any(
+        token in target for token in ("weed", "grass", "fiber")
+    ):
+        return "target is not scythe-compatible vegetation"
+    return None

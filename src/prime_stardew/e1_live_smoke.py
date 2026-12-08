@@ -37,9 +37,11 @@ def main() -> None:
     parser.add_argument("--seed", type=int)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--port", type=int, default=10770)
+    parser.add_argument("--port", type=int, default=10783)
     parser.add_argument("--provider", default="openrouter")
     parser.add_argument("--model", default="z-ai/glm-5.3")
+    parser.add_argument("--thinking", default="low", choices=("low", "high", "max"))
+    parser.add_argument("--timeout", type=float, default=600)
     parser.add_argument("--prime-executable", type=Path, default=Path("runtime/prime-agent/prime-agent.cmd"))
     parser.add_argument("--prime-config-dir", type=Path, default=Path("runtime/prime-config"))
     parser.add_argument("--prime-session-dir", type=Path, default=Path("runtime/prime-sessions/e1-smoke"))
@@ -52,8 +54,10 @@ def main() -> None:
         "--canonical-checkpoint", type=Path,
         default=Path("runtime/checkpoints/m11-live-source-spring08"),
     )
-    parser.add_argument("--max-decisions-per-day", type=int, default=8)
+    parser.add_argument("--max-decisions-per-day", type=int, default=48)
     args = parser.parse_args()
+    if args.timeout <= 0:
+        parser.error("--timeout must be positive")
 
     study, study_digest = load_e1_config(args.config)
     if study.phase is not E1Phase.SMOKE:
@@ -91,6 +95,12 @@ def main() -> None:
     provider = PrimeRpcProvider(
         executable=str(args.prime_executable.resolve()), provider=args.provider, model=args.model,
         session_dir=args.prime_session_dir / runner.run_id, cwd=Path.cwd(), environment=environment,
+        timeout=args.timeout,
+        extra_args=(
+            "--thinking", args.thinking, "--no-tools", "--no-skills",
+            "--no-extensions", "--no-prompt-templates", "--no-themes",
+            "--no-context-files", "--no-session",
+        ),
     )
     client = StarDojoClient(SocketTransport(port=args.port, timeout=30))
     controller = EnvironmentController(
@@ -222,6 +232,8 @@ def main() -> None:
             "seed": seed,
             "provider": args.provider,
             "model": args.model,
+            "thinking": args.thinking,
+            "provider_timeout_seconds": args.timeout,
             "result": result.model_dump(mode="json"),
             "competencies": [item.model_dump(mode="json") for item in competencies],
             "event_cursor": runner.events.cursor().model_dump(mode="json"),

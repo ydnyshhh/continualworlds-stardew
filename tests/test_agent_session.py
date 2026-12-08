@@ -75,6 +75,17 @@ def test_decision_repairs_once_pauses_game_and_records_actual_route(tmp_path: Pa
     ]
 
 
+def test_decision_accepts_first_complete_fenced_json_block(tmp_path: Path) -> None:
+    runner = _runner(tmp_path)
+    provider = ScriptedProvider([f"```json\n{VALID}\n```\nThis is the requested object."])
+    session = PrimeSession(runner, provider)
+
+    decision = session.decide(ContextInputs(objective="turn", observation="clear"))
+
+    assert decision.actions[0].name == "turn"
+    assert len(provider.requests) == 1
+
+
 def test_second_invalid_decision_fails_visibly_and_still_resumes(tmp_path: Path) -> None:
     runner = _runner(tmp_path)
     pauser = Pauser()

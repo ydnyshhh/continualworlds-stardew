@@ -73,7 +73,9 @@ class WorkingContextAssembler:
                 name: ACTION_SCHEMAS[name]
                 for name in inputs.allowed_actions if name in ACTION_SCHEMAS
             },
-            "goal_updates": [], "memory_notes": [], "rationale": "brief",
+            "goal_updates": ["plain goal string"],
+            "memory_notes": ["plain memory string"],
+            "rationale": "brief",
         }))
         prompt = "Return exactly one JSON object.\n" + "\n".join(
             f"[{name}]\n{json.dumps(value, ensure_ascii=False, separators=(',', ':'))}"

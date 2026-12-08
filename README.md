@@ -52,6 +52,9 @@ Run one live smoke condition after Stardew and SMAPI are listening:
 ```powershell
 .\.venv\Scripts\python.exe -m prime_stardew.e1_live_smoke `
   --condition F `
+  --port 10783 `
+  --thinking low `
+  --timeout 600 `
   --root .\runtime\smoke\e1-live-a `
   --output .\runtime\smoke\e1-live-a.json
 ```

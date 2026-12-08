@@ -75,34 +75,52 @@ class PrimeRpcProvider:
         args = [executable, "--mode", "rpc", "--provider", provider, "--model", model,
                 "--session-dir", str(session_dir.resolve()), *extra_args]
         self.provider, self.model, self.timeout = provider, model, timeout
+        self._args = args
+        self._cwd = cwd
+        self._environment = {**os.environ, **(environment or {})}
+        self._restart_before_next = False
+        self._start_process()
+
+    def _start_process(self) -> None:
+        self._lines: queue.Queue[str | None] = queue.Queue()
+        self._stderr_lines: deque[str] = deque(maxlen=200)
         self._process = subprocess.Popen(
-            args, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            self._args, cwd=self._cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, encoding="utf-8", bufsize=1,
-            env={**os.environ, **(environment or {})},
+            env=self._environment,
         )
         if self._process.stdin is None or self._process.stdout is None:
             raise ProviderError("Prime Agent RPC pipes were not created")
         self._stdin: TextIO = self._process.stdin
-        self._lines: queue.Queue[str | None] = queue.Queue()
-        self._stderr_lines: deque[str] = deque(maxlen=200)
-        threading.Thread(target=self._read_stdout, args=(self._process.stdout,), daemon=True).start()
+        threading.Thread(
+            target=self._read_stdout, args=(self._process.stdout, self._lines), daemon=True,
+        ).start()
         if self._process.stderr is not None:
             threading.Thread(
-                target=self._read_stderr, args=(self._process.stderr,), daemon=True,
+                target=self._read_stderr,
+                args=(self._process.stderr, self._stderr_lines), daemon=True,
             ).start()
 
-    def _read_stdout(self, stream: TextIO) -> None:
+    def _read_stdout(
+        self, stream: TextIO, target: queue.Queue[str | None] | None = None,
+    ) -> None:
+        output = target if target is not None else self._lines
         for line in stream:
-            self._lines.put(line.rstrip("\n").rstrip("\r"))
-        self._lines.put(None)
+            output.put(line.rstrip("\n").rstrip("\r"))
+        output.put(None)
 
-    def _read_stderr(self, stream: TextIO) -> None:
+    def _read_stderr(self, stream: TextIO, target: deque[str] | None = None) -> None:
         # A PIPE must be consumed continuously: otherwise a verbose child can fill the OS pipe
         # buffer and block before emitting the terminal RPC event on stdout.
+        output = target if target is not None else self._stderr_lines
         for line in stream:
-            self._stderr_lines.append(line.rstrip("\n").rstrip("\r"))
+            output.append(line.rstrip("\n").rstrip("\r"))
 
     def complete(self, request: ProviderRequest) -> ProviderResponse:
+        if getattr(self, "_restart_before_next", False):
+            self._stop_process(graceful=False)
+            self._start_process()
+            self._restart_before_next = False
         started = time.perf_counter()
         command_id = request.call_id or str(uuid4())
         self._send({"id": command_id, "type": "prompt", "message": request.prompt})
@@ -110,6 +128,7 @@ class PrimeRpcProvider:
         assistant = None
         usage = {"input": request.estimated_input_tokens, "output": 0, "cost": 0.0}
         actual = {"provider": self.provider, "model": self.model, "route": "prime-agent-rpc"}
+        terminal_message = used_message_fallback = False
         deadline = time.monotonic() + self.timeout
         while time.monotonic() < deadline:
             try:
@@ -126,13 +145,28 @@ class PrimeRpcProvider:
                 if not event.get("success"):
                     raise ProviderError(str(event.get("error", "Prime prompt rejected")))
                 accepted = True
+                if terminal_message and assistant is not None:
+                    used_message_fallback = True
+                    break
             if event.get("type") == "agent_end":
                 assistant = _assistant_text(event)
                 usage = _usage(event, usage)
                 actual = _attribution(event, actual)
                 break
+            if _is_terminal_message_end(event):
+                assistant = _assistant_text(event)
+                usage = _usage(event, usage)
+                actual = _attribution(event, actual)
+                terminal_message = assistant is not None
+                if accepted and terminal_message:
+                    used_message_fallback = True
+                    break
         if not accepted or assistant is None:
-            raise ProviderError("Timed out waiting for Prime Agent RPC completion")
+            diagnostics = " | ".join(tuple(self._stderr_lines)[-5:])
+            suffix = f"; recent stderr: {diagnostics}" if diagnostics else ""
+            raise ProviderError(f"Timed out waiting for Prime Agent RPC completion{suffix}")
+        if used_message_fallback:
+            self._restart_before_next = True
         return ProviderResponse(
             text=assistant,
             request_id=command_id,
@@ -151,18 +185,23 @@ class PrimeRpcProvider:
         self._stdin.flush()
 
     def close(self) -> None:
+        self._stop_process(graceful=not getattr(self, "_restart_before_next", False))
+
+    def _stop_process(self, *, graceful: bool) -> None:
         if self._process.poll() is None:
-            self._stdin.close()
+            if graceful:
+                self._stdin.close()
+            else:
+                self._process.terminate()
             try:
                 self._process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                self._process.terminate()
+                self._process.kill()
+                self._process.wait(timeout=5)
 
 
 def _assistant_text(event: dict[str, object]) -> str | None:
-    messages = event.get("messages")
-    if not isinstance(messages, list):
-        return None
+    messages = _event_messages(event)
     for message in reversed(messages):
         if not isinstance(message, dict) or message.get("role") != "assistant":
             continue
@@ -178,9 +217,7 @@ def _assistant_text(event: dict[str, object]) -> str | None:
 
 
 def _usage(event: dict[str, object], fallback: dict[str, int | float]):
-    messages = event.get("messages")
-    if not isinstance(messages, list):
-        return fallback
+    messages = _event_messages(event)
     totals: dict[str, int | float] = {"input": 0, "output": 0, "cost": 0.0}
     found = False
     for message in messages:
@@ -198,9 +235,7 @@ def _usage(event: dict[str, object], fallback: dict[str, int | float]):
 
 
 def _attribution(event: dict[str, object], fallback: dict[str, str]) -> dict[str, str]:
-    messages = event.get("messages")
-    if not isinstance(messages, list):
-        return fallback
+    messages = _event_messages(event)
     for message in reversed(messages):
         if isinstance(message, dict) and message.get("role") == "assistant":
             return {
@@ -209,3 +244,30 @@ def _attribution(event: dict[str, object], fallback: dict[str, str]) -> dict[str
                 "route": str(message.get("api") or fallback["route"]),
             }
     return fallback
+
+
+def _event_messages(event: dict[str, object]) -> list[object]:
+    messages = event.get("messages")
+    if isinstance(messages, list):
+        return messages
+    message = event.get("message")
+    return [message] if isinstance(message, dict) else []
+
+
+def _is_terminal_message_end(event: dict[str, object]) -> bool:
+    if event.get("type") != "message_end":
+        return False
+    message = event.get("message")
+    if not isinstance(message, dict) or message.get("role") != "assistant":
+        return False
+    if message.get("stopReason") not in {"stop", "length"}:
+        return False
+    content = message.get("content")
+    if not isinstance(content, (str, list)):
+        return False
+    if isinstance(content, list) and any(
+        isinstance(item, dict) and item.get("type") in {"toolCall", "tool_use"}
+        for item in content
+    ):
+        return False
+    return True

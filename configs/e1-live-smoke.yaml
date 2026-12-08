@@ -43,6 +43,8 @@ base_run:
   tags: [e1, authenticated-live-smoke]
   metadata:
     - {key: study_family, value: E1_LongHorizonContinualLearning}
+    - {key: prime_thinking, value: low}
+    - {key: prime_rpc_timeout_seconds, value: "600"}
 conditions: [A, B, C, D, E, F]
 seeds: [1801]
 horizon_days: 7

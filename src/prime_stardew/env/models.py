@@ -31,6 +31,13 @@ class InventoryItem(BaseModel):
     quantity: int | None = Field(default=None, alias="Quantity")
 
 
+class CurrentInventoryState(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    current_item: str | None = Field(default=None, alias="CurrentItem")
+    index: int | None = Field(default=None, alias="Index")
+
+
 class CropState(BaseModel):
     """A crop from StarDojo's global crop list."""
 
@@ -95,6 +102,9 @@ class PlayerState(BaseModel):
     position: Position = Field(alias="Position")
     facing_direction: int = Field(alias="FacingDirection", ge=0, le=3)
     inventory: list[InventoryItem] = Field(default_factory=list, alias="Inventory")
+    current_inventory: CurrentInventoryState = Field(
+        default_factory=CurrentInventoryState, alias="CurrentInventory"
+    )
 
 
 class GameState(BaseModel):
@@ -158,6 +168,7 @@ class TileInfo(BaseModel):
     exit_info: str = ""
     npc_info: str = ""
     placeable: bool | None = None
+    tile_properties: str = ""
 
     @field_validator("crop_at_tile", mode="before")
     @classmethod

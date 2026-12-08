@@ -39,3 +39,7 @@ class MovementBlocked(StarDojoError):
 
 class MovementInvariantError(StarDojoError):
     """Observed movement did not match StarDojo's reported outcome."""
+
+
+class ToolUseBlocked(StarDojoError):
+    """The selected tool cannot validly affect the tile in front of the farmer."""
